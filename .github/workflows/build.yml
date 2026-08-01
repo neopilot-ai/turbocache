@@ -1,28 +1,44 @@
 name: Build binary
+
 on:
   pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
 concurrency:
-  group: ${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
+    name: Build binaries
     uses: ./.github/workflows/build-binaries.yml
-    secrets:
-      DOCKER_TOKEN: ${{ secrets.DOCKER_TOKEN }}
+    permissions:
+      contents: read
+      packages: write
 
   collect:
     name: Collect binaries
-    needs: [build]
+    needs: build
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
     steps:
-      - uses: actions/download-artifact@v8
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
         with:
           path: out
-          pattern: '*-binaries'
+          pattern: "*-binaries"
           merge-multiple: true
 
-      - uses: actions/upload-artifact@v7
+      - name: Upload combined binaries
+        uses: actions/upload-artifact@v7
         with:
           name: binaries
           path: out/
+          if-no-files-found: error
+          compression-level: 9

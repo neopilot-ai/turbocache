@@ -1,68 +1,93 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import {
-  getState,
-  LOGS_DIR,
   DECAY_PID_KEY,
+  LOGS_DIR,
+  getState,
   isProcessRunning,
   sleep,
 } from "./util.mjs";
 
-let pid = getState(DECAY_PID_KEY);
+const pidState = getState(DECAY_PID_KEY);
 
-if (typeof pid === "undefined") {
+if (pidState === undefined) {
   console.error(`${DECAY_PID_KEY} state could not be found. Exiting...`);
   process.exit(1);
 }
 
-pid = parseInt(pid);
+const pid = Number.parseInt(pidState, 10);
 
-console.log(`Turbo Cache Server will be stopped on pid: ${pid}`);
+if (Number.isNaN(pid)) {
+  console.error(`Invalid PID stored in ${DECAY_PID_KEY}: ${pidState}`);
+  process.exit(1);
+}
+
+console.log(`Stopping Turbo Cache Server (PID: ${pid})`);
 
 if (!isProcessRunning(pid)) {
   console.log(`Process ${pid} is not running. It may have already exited.`);
-  // Continue to read logs anyway
 } else {
   try {
     process.kill(pid, "SIGTERM");
 
-    const maxProcessCheckAttempts = 20;
-    const sleepTimeInMills = 500;
-    let killCounter = 0;
-    while (isProcessRunning(pid)) {
-      if (killCounter >= maxProcessCheckAttempts) {
-        console.error("Taking too long to stop. Killing it directly");
-        process.kill(pid, "SIGKILL");
+    const maxAttempts = 20;
+    const delayMs = 500;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (!isProcessRunning(pid)) {
+        console.log("Turbo Cache Server stopped successfully.");
         break;
       }
-      console.log(`Server is shutting down. Waiting ${sleepTimeInMills}ms...`);
-      await sleep(sleepTimeInMills);
-      killCounter = killCounter + 1;
+
+      console.log(`Waiting ${delayMs}ms for server to shut down...`);
+      await sleep(delayMs);
     }
-  } catch (err) {
-    switch (err.code) {
-      case "ESRCH": {
-        console.log(`Process ${pid} no longer exists. Skipping kill.`);
+
+    if (isProcessRunning(pid)) {
+      console.warn(
+        "Graceful shutdown timed out. Sending SIGKILL to terminate the process."
+      );
+
+      process.kill(pid, "SIGKILL");
+    }
+  } catch (error) {
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+
+    const nodeError = error as NodeJS.ErrnoException;
+
+    switch (nodeError.code) {
+      case "ESRCH":
+        console.log(`Process ${pid} no longer exists.`);
         break;
-      }
-      case "EPERM": {
-        console.error(`Permission denied to kill process ${pid}.`);
+
+      case "EPERM":
+        console.error(`Permission denied while attempting to stop PID ${pid}.`);
         break;
-      }
-      default: {
-        console.error("Error not mapped", err);
-        throw err;
-      }
+
+      default:
+        console.error(`Failed to stop process ${pid}.`, nodeError);
+        throw error;
     }
   }
 }
 
-// Read logs and output it as-is so we can debug
-// any potential errors during the Turborepo remote cache API calls.
-// Logs are written on a "{crate_name}.log" file
-const logFile = path.resolve(LOGS_DIR, "decay.log");
+// -----------------------------------------------------------------------------
+// Print server logs for debugging.
+// -----------------------------------------------------------------------------
+
+const logsDir = process.env.INPUT_LOGS_DIRECTORY ?? LOGS_DIR;
+const logFile = path.resolve(logsDir, "decay.log");
+
 console.log(`Reading Turbo Cache Server logs from ${logFile}`);
-const serverLogs = fs.readFileSync(logFile, { encoding: "utf-8" });
-console.log(serverLogs);
+
+if (fs.existsSync(logFile)) {
+  const serverLogs = fs.readFileSync(logFile, "utf8");
+  console.log(serverLogs);
+} else {
+  console.warn(`Log file not found: ${logFile}`);
+}
 
 process.exit(0);
